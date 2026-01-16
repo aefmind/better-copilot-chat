@@ -21,6 +21,7 @@ import {
 	ConfigManager,
 	Logger,
 	ModelInfoCache,
+	ModelsDevContextService,
 	OpenAIHandler,
 	TokenCounter,
 } from "../../utils";
@@ -232,10 +233,35 @@ export class GenericModelProvider implements LanguageModelChatProvider {
 		return info;
 	}
 
+	private async refreshContextLengths(): Promise<void> {
+		try {
+			const updated =
+				await ModelsDevContextService.applyContextLengthsToProviderConfig(
+					this.baseProviderConfig
+				);
+			if (updated) {
+				this.cachedProviderConfig = ConfigManager.applyProviderOverrides(
+					this.providerKey,
+					this.baseProviderConfig,
+				);
+				await this.modelInfoCache?.invalidateCache(this.providerKey);
+				Logger.debug(
+					`[${this.providerKey}] Updated model context lengths from models.dev`
+				);
+			}
+		} catch (error) {
+			Logger.warn(
+				`[${this.providerKey}] Failed to refresh models.dev context lengths:`,
+				error
+			);
+		}
+	}
+
 	async provideLanguageModelChatInformation(
 		options: { silent: boolean },
 		_token: CancellationToken,
 	): Promise<LanguageModelChatInformation[]> {
+		await this.refreshContextLengths();
 		// Fast path: check cache
 		try {
 			const apiKeyHash = await this.getApiKeyHash();

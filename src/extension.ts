@@ -33,6 +33,7 @@ import {
 	ConfigManager,
 	JsonSchemaProvider,
 	Logger,
+	ModelsDevContextService,
 	StatusLogger,
 	TokenCounter,
 } from "./utils";
@@ -421,6 +422,23 @@ export async function activate(context: vscode.ExtensionContext) {
 		context.subscriptions.push(configDisposable);
 		Logger.trace(
 			`⏱️ Configuration manager initialized (time: ${Date.now() - stepStartTime}ms)`,
+		);
+		// Step 2.05: Refresh model context lengths from models.dev
+		stepStartTime = Date.now();
+		try {
+			const providers = ConfigManager.getConfigProvider();
+			const updated =
+				await ModelsDevContextService.applyContextLengthsToProviders(
+					providers
+				);
+			if (updated) {
+				Logger.info("[Models.dev] Applied context length metadata");
+			}
+		} catch (error) {
+			Logger.warn("[Models.dev] Failed to apply context length metadata", error);
+		}
+		Logger.trace(
+			`⏱️ models.dev metadata refresh complete (time: ${Date.now() - stepStartTime}ms)`,
 		);
 		// Step 2.1: Initialize JSON Schema provider
 		stepStartTime = Date.now();

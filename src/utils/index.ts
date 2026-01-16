@@ -36,6 +36,7 @@ export { KnownProviderConfig, KnownProviders } from "./knownProviders";
 export { Logger } from "./logger";
 export { MCPWebSearchClient } from "./mcpWebSearchClient";
 export { ModelInfoCache } from "./modelInfoCache";
+export { ModelsDevContextService } from "./modelsDevContextService";
 export { RateLimiter } from "./rateLimiter";
 export {
 	formatRateLimitDisplay,

@@ -19,6 +19,7 @@ import {
 	CodexHandler,
 	codexLoginCommand,
 	Logger,
+	ModelsDevContextService,
 } from "../../utils";
 import { GenericModelProvider } from "../common/genericModelProvider";
 import { configProviders } from "../config";
@@ -120,6 +121,10 @@ export class CodexProvider
 				}
 				return [];
 			}
+
+			await ModelsDevContextService.applyContextLengthsToProviders(
+				configProviders
+			);
 
 			// Use models from configProviders
 			const knownModels = configProviders.codex.models || [];
