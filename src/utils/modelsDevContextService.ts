@@ -16,6 +16,8 @@ export class ModelsDevContextService {
     private static readonly API_URL = 'https://models.dev/api.json';
     private static readonly CACHE_TTL_MS = 6 * 60 * 60 * 1000;
     private static readonly FETCH_TIMEOUT_MS = 4000;
+    private static readonly MIN_TOKEN_COUNT = 1;
+    private static readonly MIN_CONTEXT_LENGTH = 2;
     private static contextById = new Map<string, ModelsDevContextInfo>();
     private static lastLoaded = 0;
     private static loadPromise: Promise<void> | null = null;
@@ -52,8 +54,12 @@ export class ModelsDevContextService {
     private static applyContextLengthsToModels(models: ModelConfig[]): boolean {
         let changed = false;
         for (const model of models) {
-            const modelId = model.model || model.id;
-            const context = ModelsDevContextService.contextById.get(modelId);
+            const primaryId = model.id;
+            const context =
+                ModelsDevContextService.contextById.get(primaryId) ||
+                (model.model
+                    ? ModelsDevContextService.contextById.get(model.model)
+                    : undefined);
             if (!context) {
                 continue;
             }
@@ -75,39 +81,61 @@ export class ModelsDevContextService {
     }
 
     private static resolveTokens(
-        currentInput: number,
-        currentOutput: number,
+        currentInput: number | undefined,
+        currentOutput: number | undefined,
         context: ModelsDevContextInfo
     ): { maxInputTokens: number; maxOutputTokens: number; changed: boolean } {
+        const baseInput = ModelsDevContextService.normalizeTokenLimit(currentInput);
+        const baseOutput = ModelsDevContextService.normalizeTokenLimit(currentOutput);
         let maxInputTokens =
             context.maxInputTokens !== undefined
-                ? context.maxInputTokens
-                : currentInput;
+                ? ModelsDevContextService.normalizeTokenLimit(
+                        context.maxInputTokens
+                    )
+                : baseInput;
         let maxOutputTokens =
             context.maxOutputTokens !== undefined
-                ? context.maxOutputTokens
-                : currentOutput;
+                ? ModelsDevContextService.normalizeTokenLimit(
+                        context.maxOutputTokens
+                    )
+                : baseOutput;
 
         const contextLength = context.contextLength;
-        if (typeof contextLength === 'number' && contextLength > 1) {
-            maxOutputTokens = Math.max(
-                1,
-                Math.min(maxOutputTokens, contextLength - 1)
+        if (
+            typeof contextLength === 'number' &&
+            contextLength >= ModelsDevContextService.MIN_CONTEXT_LENGTH
+        ) {
+            // Reserve MIN_TOKEN_COUNT tokens for input before capping output tokens.
+            const outputCap = Math.max(
+                ModelsDevContextService.MIN_TOKEN_COUNT,
+                contextLength - ModelsDevContextService.MIN_TOKEN_COUNT
+            );
+            maxOutputTokens = Math.min(maxOutputTokens, outputCap);
+            const availableInput = Math.max(
+                ModelsDevContextService.MIN_TOKEN_COUNT,
+                contextLength - maxOutputTokens
             );
             if (context.maxInputTokens === undefined) {
-                maxInputTokens = Math.max(1, contextLength - maxOutputTokens);
+                maxInputTokens = availableInput;
             } else {
-                maxInputTokens = Math.max(
-                    1,
-                    Math.min(maxInputTokens, contextLength - maxOutputTokens)
-                );
+                maxInputTokens = Math.min(maxInputTokens, availableInput);
             }
         }
 
         const changed =
-            maxInputTokens !== currentInput || maxOutputTokens !== currentOutput;
+            maxInputTokens !== baseInput || maxOutputTokens !== baseOutput;
 
         return { maxInputTokens, maxOutputTokens, changed };
+    }
+
+    private static normalizeTokenLimit(value: number | undefined): number {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            return ModelsDevContextService.MIN_TOKEN_COUNT;
+        }
+        return Math.max(
+            ModelsDevContextService.MIN_TOKEN_COUNT,
+            Math.floor(value)
+        );
     }
 
     private static async ensureLoaded(): Promise<boolean> {
@@ -150,11 +178,16 @@ export class ModelsDevContextService {
             if (!response.ok) {
                 const message = `[Models.dev] Failed to fetch models.dev metadata: ${response.status} ${response.statusText}`;
                 Logger.warn(message);
-                ModelsDevContextService.lastLoaded = Date.now();
                 return;
             }
 
-            const payload = (await response.json()) as unknown;
+            let payload: unknown;
+            try {
+                payload = (await response.json()) as unknown;
+            } catch (error) {
+                Logger.warn('[Models.dev] Failed to parse metadata response', error);
+                return;
+            }
             const parsed = ModelsDevContextService.parsePayload(payload);
             ModelsDevContextService.contextById = parsed;
             ModelsDevContextService.lastLoaded = Date.now();
@@ -169,7 +202,6 @@ export class ModelsDevContextService {
             } else {
                 Logger.warn('[Models.dev] Failed to load context metadata', error);
             }
-            ModelsDevContextService.lastLoaded = Date.now();
         } finally {
             clearTimeout(timeout);
         }
@@ -291,12 +323,22 @@ export class ModelsDevContextService {
                 'output_tokens',
                 'outputTokens',
                 'max_completion_tokens',
-                'maxCompletionTokens',
-                'max_tokens'
+                'maxCompletionTokens'
             ]
         );
+        // Some APIs expose a generic max_tokens; treat it as a fallback output cap.
+        const fallbackMaxTokens =
+            maxOutputTokens === undefined
+                ? ModelsDevContextService.getNumberValueFromContainers(containers, [
+                        'max_tokens'
+                    ])
+                : undefined;
 
-        return { contextLength, maxInputTokens, maxOutputTokens };
+        return {
+            contextLength,
+            maxInputTokens,
+            maxOutputTokens: maxOutputTokens ?? fallbackMaxTokens
+        };
     }
 
     private static collectContainers(
@@ -345,7 +387,11 @@ export class ModelsDevContextService {
             }
             if (typeof value === 'string') {
                 const parsed = Number(value);
-                if (!Number.isNaN(parsed) && Number.isFinite(parsed)) {
+                if (
+                    !Number.isNaN(parsed) &&
+                    Number.isFinite(parsed) &&
+                    parsed >= 0
+                ) {
                     return parsed;
                 }
             }
